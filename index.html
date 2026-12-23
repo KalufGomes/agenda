@@ -154,7 +154,10 @@ nav.bottom button.on svg{color:var(--gold)}
 .mini-row{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
 .mini-row:last-child{border-bottom:0}
 .actions{display:flex;gap:8px;margin:12px 0}
-.actions .btn{flex:1}
+.actions .btn{flex:1;padding-inline:6px;font-size:13.5px;white-space:nowrap}
+.hero-btn{display:block;width:100%;text-align:left;border:0;font:inherit;cursor:pointer}
+.hero-btn u{text-underline-offset:2px}
+.btn[disabled]{opacity:.6;pointer-events:none}
 
 /* ---------- conta ---------- */
 .profile{display:flex;align-items:center;gap:12px}
@@ -376,7 +379,7 @@ function renderAgenda() {
       ? (e.visivel === 'sim' ? `<span>${ICON.eye} ${esc(outra().nome)} vê</span>` : `<span>${ICON.lock} Só você vê</span>`)
       : `<span style="color:${u.cor};font-weight:600">● ${esc(u.nome)}</span>`;
     return `<button class="ev" data-id="${e.id}"><span class="bar ${duo ? 'duo' : ''}" style="background:${u.cor}"></span><span class="t">${hora}</span>
-      <div class="body"><div class="tt">${esc(e.titulo)}</div><div class="meta">${quem}${e.local ? `<span>${ICON.pin} ${esc(e.local)}</span>` : ''}${e.meu && Number(e.lembrete) ? `<span>${ICON.bell}</span>` : ''}${duo ? `<span>por ${esc(u.nome)}</span>` : ''}</div></div></button>`;
+      <div class="body"><div class="tt">${esc(e.titulo)}</div><div class="meta">${quem}${e.local ? `<span>${ICON.pin} ${esc(e.local)}</span>` : ''}${e.meu && e.diaInteiro !== 'sim' ? `<span>${ICON.bell}</span>` : ''}${duo ? `<span>por ${esc(u.nome)}</span>` : ''}</div></div></button>`;
   }).join('');
 
   $('#v-agenda').innerHTML = `
@@ -422,9 +425,7 @@ function abrirEvento(e) {
     <label class="switch" id="eVisBox"><input type="checkbox" id="eVis" ${visivel ? 'checked' : ''}>
       <div><b>Mostrar os detalhes para ${esc(outra().nome)}</b><small id="eVisTxt"></small></div></label>
     <p class="hint" id="eDuoTxt" hidden>Aparece completo na agenda das duas, as duas podem editar e as duas recebem o aviso por e-mail.</p>
-    <label class="f"><span>Aviso por e-mail</span><select class="in" id="eLem">
-      ${[['0', 'Sem aviso'], ['15', '15 minutos antes'], ['30', '30 minutos antes'], ['60', '1 hora antes'], ['1440', '1 dia antes']]
-        .map(([v, t]) => `<option value="${v}" ${String(e.lembrete ?? '30') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <p class="hint">🔔 O app avisa 1 hora antes do compromisso. Em "Nós duas", as duas recebem o aviso.</p>
     <div class="foot">${novo ? '' : '<button class="btn danger" id="eDel">Excluir</button>'}<button class="btn pri" id="eSalvar">Salvar</button></div>`);
   const visTxt = () => $('#eVisTxt').textContent = $('#eVis').checked
     ? `${outra().nome} verá título, local e observações.`
@@ -437,13 +438,13 @@ function abrirEvento(e) {
   document.querySelectorAll('#eQuem button').forEach(b => b.onclick = () => { juntas = b.dataset.q === 'duas'; quem(); });
   quem();
   $('#eInt').onchange = () => $('#eHoras').hidden = $('#eInt').checked;
-  $('#eSalvar').onclick = async () => {
+  $('#eSalvar').onclick = () => travar($('#eSalvar'), async () => {
     const ev = { id: e.id, titulo: $('#eTit').value, data: $('#eData').value, diaInteiro: $('#eInt').checked,
       inicio: $('#eIni').value, fim: $('#eFim').value, local: $('#eLoc').value, obs: $('#eObs').value,
-      visivel: juntas || $('#eVis').checked, juntas, lembrete: $('#eLem').value };
+      visivel: juntas || $('#eVis').checked, juntas, lembrete: '60' };
     try { await api('salvarEvento', { evento: ev }); fecharModal(); S.dia = ev.data; toast('Compromisso salvo'); carregarAgenda(); }
     catch (er) { toast(er.message); }
-  };
+  });
   if (!novo) $('#eDel').onclick = async () => {
     if (!await confirmar('Excluir este compromisso?')) return;
     try { await api('excluirEvento', { id: e.id }); fecharModal(); toast('Compromisso excluído'); carregarAgenda(); }
@@ -472,15 +473,23 @@ async function carregarFin() {
 }
 
 function calc() {
-  const { contas, movs } = S.fin, h = hoje(), em30 = ymd(new Date(Date.now() + 30 * 864e5)), mesAt = h.slice(0, 7), soma = a => a.reduce((s, x) => s + Number(x.valor), 0);
+  const { contas, movs } = S.fin, h = hoje(), em30 = ymd(new Date(Date.now() + 30 * 864e5)), mesAt = h.slice(0, 7), soma = a => a.reduce((s, x) => s + centavos(x.valor), 0) / 100;
   const recebidas = contas.filter(c => c.tipo === 'receber' && c.status === 'recebido');
   const pagas = contas.filter(c => c.tipo === 'pagar' && c.status === 'pago');
   const abertas = contas.filter(c => c.status === 'aberto');
-  const reservas = soma(movs.filter(m => m.tipo === 'reserva')) - soma(movs.filter(m => m.tipo === 'resgate'));
+  const guardado = soma(movs.filter(m => m.tipo === 'reserva')), resgatado = soma(movs.filter(m => m.tipo === 'resgate'));
+  const rendimentos = soma(movs.filter(m => m.tipo === 'rendimento'));
   const repasses = movs.filter(m => m.tipo === 'repasse');
+  const tRec = soma(recebidas), tPag = soma(pagas), tRep = soma(repasses);
+  const doMes = arr => arr.filter(m => (m.data || '').startsWith(mesAt));
   return {
-    saldo: soma(recebidas) - soma(pagas) - reservas - soma(repasses),
-    reservas,
+    // o rendimento fica dentro da caixinha: soma na reserva, não mexe no saldo da conta
+    saldo: Math.round((tRec - tPag - (guardado - resgatado) - tRep) * 100) / 100,
+    reservas: Math.round((guardado + rendimentos - resgatado) * 100) / 100,
+    tRec, tPag, tRep, guardado, resgatado, rendimentos,
+    guardMes: soma(doMes(movs.filter(m => m.tipo === 'reserva'))),
+    rendMes: soma(doMes(movs.filter(m => m.tipo === 'rendimento'))),
+    abertoRec: soma(abertas.filter(c => c.tipo === 'receber')), abertoPag: soma(abertas.filter(c => c.tipo === 'pagar')),
     aReceber: soma(abertas.filter(c => c.tipo === 'receber' && c.vencimento <= em30)),
     aPagar: soma(abertas.filter(c => c.tipo === 'pagar' && c.vencimento <= em30)),
     vencidas: abertas.filter(c => c.vencimento < h),
@@ -500,8 +509,8 @@ function renderFin() {
 
   if (t === 'painel') {
     html += `
-      <div class="hero"><small>Saldo disponível na conta</small><div class="v">${brl(c.saldo)}</div>
-        <small>Já descontados a reserva do 13º e os repasses</small></div>
+      <button class="hero hero-btn" id="bSaldo"><small>Saldo disponível na conta</small><div class="v">${brl(c.saldo)}</div>
+        <small>Já descontados a reserva do 13º e os repasses · <u>ver a conta</u></small></button>
       <div class="kpis">
         <div class="kpi gold"><small>Reserva 13º (caixinha)</small><div class="v">${brl(c.reservas)}</div></div>
         <div class="kpi ${c.vencidas.length ? 'warn' : ''}"><small>Vencidas</small><div class="v">${c.vencidas.length}</div></div>
@@ -511,6 +520,8 @@ function renderFin() {
       <div class="sec-t">Este mês</div>
       <div class="card">
         <div class="mini-row"><span>Recebido</span><b style="color:var(--green)">${brl(c.recMes)}</b></div>
+        <div class="mini-row"><span>Guardado na reserva</span><b>${brl(c.guardMes)}</b></div>
+        ${c.rendMes ? `<div class="mini-row"><span>Rendimento da reserva</span><b style="color:var(--green)">${brl(c.rendMes)}</b></div>` : ''}
         <div class="mini-row"><span>Pago</span><b style="color:var(--red)">${brl(c.pagMes)}</b></div>
         ${c.repMes.map(r => `<div class="mini-row"><span>Repassado para ${esc(r.u.nome)}</span><b>${brl(r.v)}</b></div>`).join('')}
       </div>
@@ -525,18 +536,25 @@ function renderFin() {
     const lim = ymd(new Date(Date.now() + 45 * 864e5));
     const perto = ab.filter(x => x.vencimento <= lim), longe = ab.filter(x => x.vencimento > lim);
     const mostra = S.verFuturas ? ab : perto;
-    html += `<div class="sec-t" style="margin-top:4px">Em aberto · próximos 45 dias · ${brl(perto.reduce((s, x) => s + Number(x.valor), 0))}</div>
+    html += `<div class="card" style="margin-bottom:6px"><div class="mini-row"><span>Total em aberto (todas as datas)</span><b>${brl(t === 'pagar' ? c.abertoPag : c.abertoRec)}</b></div>
+      <div class="mini-row"><span>Próximos 45 dias</span><b>${brl(perto.reduce((s, x) => s + centavos(x.valor), 0) / 100)}</b></div></div>
+      <div class="sec-t" style="margin-top:14px">Em aberto · próximos 45 dias</div>
       ${ab.length ? `<div class="list">${mostra.map(itemConta).join('') || '<div class="empty">Nada nos próximos 45 dias.</div>'}
-        ${longe.length ? `<button class="more" id="bFut">${S.verFuturas ? 'Ocultar lançamentos futuros' : `Ver mais ${longe.length} futuros · ${brl(longe.reduce((s, x) => s + Number(x.valor), 0))}`}</button>` : ''}</div>`
+        ${longe.length ? `<button class="more" id="bFut">${S.verFuturas ? 'Ocultar lançamentos futuros' : `Ver mais ${longe.length} futuros · ${brl(longe.reduce((s, x) => s + centavos(x.valor), 0) / 100)}`}</button>` : ''}</div>`
         : '<div class="empty">Nada em aberto.</div>'}
       <div class="sec-t">${t === 'pagar' ? 'Pagas' : 'Recebidas'}</div>
       ${bx.length ? `<div class="list">${bx.map(itemConta).join('')}</div>` : '<div class="empty">Nenhuma ainda.</div>'}`;
   }
 
   if (t === 'caixinha') {
-    const ms = S.fin.movs.filter(m => m.tipo === 'reserva' || m.tipo === 'resgate').sort((a, b) => b.data.localeCompare(a.data));
+    const ms = S.fin.movs.filter(m => ['reserva', 'resgate', 'rendimento'].includes(m.tipo)).sort((a, b) => b.data.localeCompare(a.data) || String(b.criadoEm || '').localeCompare(String(a.criadoEm || '')));
     html += `<div class="hero"><small>Guardado na caixinha (Nubank)</small><div class="v">${brl(c.reservas)}</div><small>Reserva para o 13º</small></div>
-      ${S.fin.podeEditar ? `<div class="actions"><button class="btn gold" id="bGuardar">+ Guardar</button><button class="btn ghost" id="bResgatar">Resgatar</button></div>` : '<div style="height:14px"></div>'}
+      <div class="card" style="margin-top:10px">
+        <div class="mini-row"><span>Guardado</span><b>${brl(c.guardado)}</b></div>
+        <div class="mini-row"><span>+ Rendimentos</span><b style="color:var(--green)">${brl(c.rendimentos)}</b></div>
+        <div class="mini-row"><span>− Resgates</span><b style="color:var(--red)">${brl(c.resgatado)}</b></div>
+        <div class="mini-row"><span><b>= Na caixinha</b></span><b>${brl(c.reservas)}</b></div></div>
+      ${S.fin.podeEditar ? `<div class="actions"><button class="btn gold" id="bGuardar">+ Guardar</button><button class="btn ghost" id="bRend">+ Rendimento</button><button class="btn ghost" id="bResgatar">Resgatar</button></div>` : '<div style="height:14px"></div>'}
       ${ms.length ? `<div class="list">${ms.map(itemMov).join('')}</div>` : '<div class="empty">Nenhuma reserva lançada ainda.</div>'}`;
   }
 
@@ -553,6 +571,16 @@ function renderFin() {
   if ($('#bFut')) $('#bFut').onclick = () => { S.verFuturas = !S.verFuturas; renderFin(); };
   if ($('#bGuardar')) $('#bGuardar').onclick = () => abrirMov({ tipo: 'reserva' });
   if ($('#bResgatar')) $('#bResgatar').onclick = () => abrirMov({ tipo: 'resgate' });
+  if ($('#bRend')) $('#bRend').onclick = () => abrirMov({ tipo: 'rendimento', descricao: 'Rendimento da caixinha' });
+  if ($('#bSaldo')) $('#bSaldo').onclick = () => modal(`<h3>Como o saldo é calculado</h3>
+    <div class="mini-row"><span>Total recebido</span><b style="color:var(--green)">${brl(c.tRec)}</b></div>
+    <div class="mini-row"><span>− Total pago</span><b style="color:var(--red)">${brl(c.tPag)}</b></div>
+    <div class="mini-row"><span>− Guardado na reserva</span><b>${brl(c.guardado)}</b></div>
+    <div class="mini-row"><span>+ Resgatado da reserva</span><b>${brl(c.resgatado)}</b></div>
+    <div class="mini-row"><span>− Repasses às sócias</span><b>${brl(c.tRep)}</b></div>
+    <div class="mini-row"><span><b>= Saldo na conta</b></span><b>${brl(c.saldo)}</b></div>
+    <p class="hint" style="margin-top:12px">O rendimento da caixinha não entra aqui: ele fica na reserva (${brl(c.rendimentos)} até agora). Contas em aberto também não entram — só o que já foi pago ou recebido.</p>
+    <div class="foot"><button class="btn ghost" onclick="fecharModal()">Fechar</button></div>`);
   if ($('#bRepasse')) $('#bRepasse').onclick = () => abrirMov({ tipo: 'repasse' });
   if (!S.fin.podeEditar) return;
   document.querySelectorAll('[data-conta]').forEach(b => b.onclick = () => abrirConta(S.fin.contas.find(x => x.id === b.dataset.conta)));
@@ -577,11 +605,11 @@ function itemConta(c) {
 }
 
 function itemMov(m) {
-  const nome = { reserva: 'Guardado na caixinha', resgate: 'Resgate da caixinha', repasse: 'Repasse para ' + userOf(m.para).nome }[m.tipo];
+  const nome = { reserva: 'Guardado na caixinha', resgate: 'Resgate da caixinha', rendimento: 'Rendimento da caixinha', repasse: 'Repasse para ' + userOf(m.para).nome }[m.tipo];
   const ed = S.fin.podeEditar;
   return `<div class="item ${ed ? 'click' : ''}"><div class="body" ${ed ? `data-mov="${m.id}"` : ''}>
     <div class="d">${esc(m.descricao || nome)}</div><div class="s"><span>${m.descricao ? esc(nome) + ' · ' : ''}${dBr(m.data)}</span></div></div>
-    <div class="val ${m.tipo === 'resgate' ? 'pos' : ''}">${m.tipo === 'resgate' ? '+' : ''}${brl(m.valor)}</div></div>`;
+    <div class="val ${m.tipo === 'rendimento' ? 'pos' : m.tipo === 'resgate' ? 'neg' : ''}">${m.tipo === 'rendimento' ? '+' : m.tipo === 'resgate' ? '−' : ''}${brl(m.valor)}</div></div>`;
 }
 
 function menuNovoFin() {
@@ -590,6 +618,7 @@ function menuNovoFin() {
       <button class="btn ghost block" data-n="receber">💵 Conta a receber</button>
       <button class="btn ghost block" data-n="pagar">🧾 Conta a pagar</button>
       <button class="btn ghost block" data-n="reserva">🐷 Guardar na caixinha (13º)</button>
+      <button class="btn ghost block" data-n="rendimento">📈 Rendimento da caixinha</button>
       <button class="btn ghost block" data-n="repasse">🤝 Repasse para sócia</button>
     </div>`);
   document.querySelectorAll('[data-n]').forEach(b => b.onclick = () => {
@@ -650,7 +679,7 @@ function abrirConta(c) {
     ['#cVal', '#cVen', '#cNum', '#cModo', '#cPer'].forEach(s => { $(s).oninput = resumo; $(s).onchange = resumo; });
   }
 
-  $('#cSalvar').onclick = async () => {
+  $('#cSalvar').onclick = () => travar($('#cSalvar'), async () => {
     const conta = { id: c.id, tipo: c.tipo, descricao: $('#cDesc').value, valor: numBr($('#cVal').value), vencimento: $('#cVen').value };
     if (novo) Object.assign(conta, { repeticao: rep, periodicidade: $('#cPer').value, parcelas: Number($('#cNum').value), modoValor: $('#cModo').value });
     if ($('#cProx') && $('#cProx').checked) conta.escopo = 'proximas';
@@ -658,7 +687,7 @@ function abrirConta(c) {
       const r = await api('salvarConta', { conta }); fecharModal();
       toast(r.criadas > 1 ? `${r.criadas} lançamentos criados ✓` : 'Lançamento salvo'); carregarFin();
     } catch (e) { toast(e.message); }
-  };
+  });
   if (!novo) $('#cDel').onclick = () => {
     const excluir = async escopo => {
       try { await api('excluirConta', { id: c.id, escopo }); fecharModal(); toast('Excluído'); carregarFin(); } catch (e) { toast(e.message); }
@@ -685,18 +714,18 @@ function baixar(c) {
     <p style="margin:0 0 14px"><b>${esc(c.descricao)}</b> · ${brl(c.valor)}</p>
     <label class="f"><span>${rec ? 'Recebido em' : 'Pago em'}</span><input class="in" id="bData" type="date" value="${hoje()}"></label>
     <div class="foot"><button class="btn ghost" onclick="fecharModal()">Cancelar</button><button class="btn pri" id="bOk">Confirmar</button></div>`);
-  $('#bOk').onclick = async () => {
+  $('#bOk').onclick = () => travar($('#bOk'), async () => {
     try {
       await api('baixarConta', { id: c.id, data: $('#bData').value }); fecharModal(); await carregarFin();
       if (rec) toast('Recebido ✓ Separar a reserva do 13º?', 'Lançar reserva', () => abrirMov({ tipo: 'reserva', descricao: 'Reserva 13º – ' + c.descricao }));
       else toast('Pagamento registrado ✓');
     } catch (e) { toast(e.message); }
-  };
+  });
 }
 
 function abrirMov(m) {
   const novo = !m.id;
-  const tit = { reserva: 'Guardar na caixinha', resgate: 'Resgatar da caixinha', repasse: 'Repasse para sócia' }[m.tipo];
+  const tit = { reserva: 'Guardar na caixinha', resgate: 'Resgatar da caixinha', rendimento: 'Rendimento da caixinha', repasse: 'Repasse para sócia' }[m.tipo];
   modal(`<h3>${novo ? tit : 'Editar · ' + tit}</h3>
     ${m.tipo === 'repasse' ? `<label class="f"><span>Para quem</span><select class="in" id="mPara">
       ${S.users.map(u => `<option value="${u.usuario}" ${m.para === u.usuario ? 'selected' : ''}>${esc(u.nome)}</option>`).join('')}</select></label>` : ''}
@@ -705,9 +734,10 @@ function abrirMov(m) {
       <label class="f"><span>Data</span><input class="in" id="mData" type="date" value="${m.data || hoje()}"></label>
     </div>
     <label class="f"><span>Descrição (opcional)</span><input class="in" id="mDesc" value="${esc(m.descricao || '')}"></label>
+    ${m.tipo === 'rendimento' && novo ? '<p class="hint">Soma na reserva sem mexer no saldo da conta (o dinheiro já está na caixinha).</p>' : ''}
     ${m.tipo === 'repasse' && novo ? '<p style="font-size:12.5px;color:var(--muted);margin:-4px 0 12px">Dica: lance um repasse para cada sócia.</p>' : ''}
     <div class="foot">${novo ? '' : '<button class="btn danger" id="mDel">Excluir</button>'}<button class="btn pri" id="mSalvar">Salvar</button></div>`);
-  $('#mSalvar').onclick = async () => {
+  $('#mSalvar').onclick = () => travar($('#mSalvar'), async () => {
     const mov = { id: m.id, tipo: m.tipo, valor: numBr($('#mVal').value), data: $('#mData').value, descricao: $('#mDesc').value,
       para: $('#mPara') ? $('#mPara').value : '' };
     try {
@@ -717,7 +747,7 @@ function abrirMov(m) {
         toast('Repasse salvo ✓', 'Lançar p/ ' + o.nome, () => abrirMov({ tipo: 'repasse', para: o.usuario, valor: mov.valor, descricao: mov.descricao }));
       } else toast('Salvo ✓');
     } catch (e) { toast(e.message); }
-  };
+  });
   if (!novo) $('#mDel').onclick = async () => {
     if (!await confirmar('Excluir este lançamento?')) return;
     try { await api('excluirMov', { id: m.id }); fecharModal(); toast('Excluído'); carregarFin(); } catch (e) { toast(e.message); }
@@ -730,6 +760,9 @@ function somaMeses(ymdS, k, dia) {
   const ano = y + Math.floor(m / 12), mes = ((m % 12) + 12) % 12, ult = new Date(ano, mes + 1, 0).getDate();
   return ano + '-' + pad(mes + 1) + '-' + pad(Math.min(dia, ult));
 }
+// valor em reais, aceita 1234.5 / "1.234,50" / "39,9"
+const vnum = v => { if (typeof v === 'number') return v; const s = String(v ?? '').trim(); return Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s) || 0; };
+const centavos = v => Math.round(vnum(v) * 100);
 const numBr = s => { s = String(s).trim(); return Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s) || 0; };
 
 /* ================= CONTA ================= */
@@ -740,13 +773,13 @@ function renderConta() {
       <div><b style="font-size:17px">${esc(u.nome)}</b><div style="color:var(--muted);font-size:13px">${u.papel === 'admin' ? 'Lança e consulta o financeiro' : 'Consulta o financeiro'}</div></div></div>
     <div class="sec-t">Avisos</div>
     <div class="card">
-      <label class="f"><span>E-mail para lembretes e resumo diário (7h)</span><input class="in" id="cfEmail" type="email" value="${esc(u.email || '')}" placeholder="seuemail@gmail.com"></label>
-      <p style="font-size:12.5px;color:var(--muted);margin:-4px 0 12px">Deixe as notificações do Gmail ligadas no celular para receber os avisos na hora.</p>
+      <label class="f"><span>E-mail para o resumo diário das contas (7h)</span><input class="in" id="cfEmail" type="email" value="${esc(u.email || '')}" placeholder="seuemail@gmail.com"></label>
+      <p style="font-size:12.5px;color:var(--muted);margin:-4px 0 12px">Só para as contas vencendo. Os avisos da agenda chegam pelo próprio app.</p>
       <button class="btn pri block" id="cfSalvarEmail">Salvar e-mail</button>
     </div>
     <div class="sec-t">Notificações no celular</div>
     <div class="card">
-      <p style="margin:0 0 12px;font-size:13.5px;line-height:1.45">O sininho 🔔 no topo mostra seus compromissos de hoje e amanhã, contas vencendo e o que ${esc(outra().nome)} marcou com você.
+      <p style="margin:0 0 12px;font-size:13.5px;line-height:1.45">O sininho 🔔 no topo mostra seus compromissos de hoje e amanhã, contas vencendo e o que ${esc(outra().nome)} marcou com você. Todo compromisso tem aviso automático 1 hora antes.
       Ativando abaixo, o celular também mostra a notificação na tela.</p>
       <p id="nfStatus" style="font-size:12.5px;color:var(--muted);margin:0 0 12px"></p>
       <button class="btn gold block" id="nfAtivar">Ativar notificações</button>
@@ -796,6 +829,14 @@ function toast(msg, acao, fn) {
   clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, acao ? 7000 : 3000);
 }
 
+/* ================= trava contra clique duplo ================= */
+// o botão fica desabilitado até o servidor responder, então um toque a mais não lança de novo
+async function travar(btn, fn) {
+  if (!btn || btn.disabled) return;
+  const txt = btn.textContent; btn.disabled = true; btn.textContent = 'Salvando…';
+  try { await fn(); } finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = txt; } }
+}
+
 /* ================= confirmação ================= */
 function confirmar(msg, ok = 'Excluir') {
   return new Promise(res => {
@@ -817,13 +858,16 @@ function iniciarAvisos() {
   Av.poll = setInterval(carregarAvisos, 5 * 60e3);
 }
 function pararAvisos() {
-  clearInterval(Av.poll); Av.timers.forEach(clearTimeout); Av.timers = []; Av.lista = [];
+  clearInterval(Av.poll); clearInterval(Av.relogio); Av.timers.forEach(clearTimeout); Av.timers = []; Av.lista = [];
   $('#badge').hidden = true;
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) carregarAvisos(); });
 $('#bell').onclick = abrirAvisos;
 
+let ultimoAv = 0;
+function carregarAvisosLeve() { if (Date.now() - ultimoAv > 4 * 60e3) carregarAvisos(); }
 async function carregarAvisos() {
+  ultimoAv = Date.now();
   if (!S.user) return;
   let ag, fin;
   try {
@@ -881,14 +925,24 @@ async function carregarAvisos() {
 
   // lembretes no horário certo (enquanto o app estiver aberto/em segundo plano)
   Av.timers.forEach(clearTimeout); Av.timers = [];
+  // aviso fixo: 1 hora antes de cada compromisso (meu ou "nós duas")
+  const lemSet = lerSet('lem');
   ag.eventos.forEach(e => {
-    const min = Number(e.lembrete) || 0;
-    if (!e.meu || !min || e.diaInteiro === 'sim' || !e.inicio || e.oculto) return;
-    const ini = new Date(e.data + 'T' + e.inicio + ':00').getTime(), quando = ini - min * 60e3, falta = quando - Date.now();
-    if (falta > 0 && falta < 12 * 3600e3) {
-      Av.timers.push(setTimeout(() => notificar('⏰ ' + e.titulo, 'Começa às ' + e.inicio + (e.local ? ' · ' + e.local : ''), 'lem:' + e.id), falta));
-    }
+    if (!e.meu || e.diaInteiro === 'sim' || !e.inicio || e.oculto) return;
+    const chave = e.id + ':' + e.data + ':' + e.inicio;
+    if (lemSet.has(chave)) return;
+    const ini = new Date(e.data + 'T' + e.inicio + ':00').getTime(), falta = ini - 60 * 60e3 - Date.now();
+    const disparar = () => {
+      const min = Math.max(0, Math.round((ini - Date.now()) / 60e3));
+      notificar('⏰ ' + e.titulo, (min >= 55 ? 'Daqui a 1 hora' : min > 0 ? 'Daqui a ' + min + ' min' : 'Começando agora') + ' · às ' + e.inicio + (e.local ? ' · ' + e.local : ''), 'lem:' + chave);
+      toast('⏰ ' + e.titulo + ' às ' + e.inicio);
+      const s = lerSet('lem'); s.add(chave); gravarSet('lem', s);
+    };
+    if (falta <= 0 && ini > Date.now()) disparar();            // app aberto já dentro da última hora
+    else if (falta > 0 && falta < 12 * 3600e3) Av.timers.push(setTimeout(disparar, falta));
   });
+  clearInterval(Av.relogio);   // confere de novo a cada minuto (o celular pode pausar os timers)
+  Av.relogio = setInterval(() => { if (!document.hidden) carregarAvisosLeve(); }, 60e3);
 }
 
 function abrirAvisos() {
@@ -950,6 +1004,7 @@ const Demo = (() => {
   ];
   let movs = [
     { id: nid(), tipo: 'reserva', data: d(-3), valor: '350.00', descricao: 'Reserva 13º – cliente A', para: '' },
+    { id: nid(), tipo: 'rendimento', data: d(-1), valor: '4.27', descricao: 'Rendimento da caixinha', para: '' },
     { id: nid(), tipo: 'repasse', data: d(-2), valor: '1400.00', descricao: '', para: 'taise' },
     { id: nid(), tipo: 'repasse', data: d(-2), valor: '1400.00', descricao: '', para: 'raquel' }
   ];
